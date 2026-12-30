@@ -22,6 +22,16 @@ class GrepIndex:
 
     def __init__(self, corpus_texts: list[str]) -> None:
         self.corpus_lower = [t.lower() for t in corpus_texts]
+        # lower() can lengthen a text ("İ" becomes "i" + U+0307), which shifts
+        # positions in corpus_lower away from the original. Keep a reference
+        # to the original text of only those documents, so search_or can map
+        # match positions back. The per-character length sum must agree with
+        # the whole-string lower(); otherwise the old position is reported.
+        self._lengthened: dict[int, str] = {
+            idx: text
+            for idx, (text, lower) in enumerate(zip(corpus_texts, self.corpus_lower))
+            if len(lower) != len(text) and sum(len(ch.lower()) for ch in text) == len(lower)
+        }
         self._inv: dict[str, set[int]] = defaultdict(set)
         for idx, text in enumerate(self.corpus_lower):
             for word in set(text.split()):
@@ -91,12 +101,25 @@ class GrepIndex:
             pooled.update(self.search(pat, max_matches))
         return pooled
 
+    def _original_pos(self, idx: int, lower_pos: int) -> int:
+        """Map a character position in corpus_lower[idx] to the original text."""
+        text = self._lengthened.get(idx)
+        if text is None:
+            return lower_pos
+        end = 0
+        for i, ch in enumerate(text):
+            end += len(ch.lower())
+            if end > lower_pos:
+                return i
+        return len(text)
+
     def search_or(
         self, pattern: str, max_matches: int = 1000
     ) -> list[tuple[int, int]]:
         """Search with pipe-separated OR patterns.
 
-        Returns list of (doc_index, match_position) tuples.
+        Returns list of (doc_index, match_position) tuples, where
+        match_position is a character offset into the original text.
         """
         parts = [p.strip() for p in pattern.split("|") if p.strip()]
         if not parts:
@@ -108,7 +131,7 @@ class GrepIndex:
                 if idx not in seen:
                     seen.add(idx)
                     pos = self.corpus_lower[idx].find(p.lower())
-                    matched.append((idx, max(pos, 0)))
+                    matched.append((idx, self._original_pos(idx, max(pos, 0))))
                     if len(matched) >= max_matches:
                         return matched
         return matched
